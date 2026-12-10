@@ -54,7 +54,7 @@ func ticketActors(t *testing.T) (*TicketService, models.User, models.User, model
 	client := makeUser("owner@example.com", "Owner", models.RoleClient)
 	other := makeUser("other@example.com", "Other", models.RoleClient)
 	agent := makeUser("agent@example.com", "Agent", models.RoleAgent)
-	svc := NewTicketService(repositories.NewTickets(db))
+	svc := NewTicketService(repositories.NewTickets(db), repositories.NewReports(db))
 	return svc, client, other, agent, org.ID
 }
 
@@ -87,6 +87,15 @@ func TestTicketScopeFiltersPaginationAndCounts(t *testing.T) {
 	}
 	if ownerList.Total != 2 {
 		t.Fatalf("client sees %d tickets, want 2", ownerList.Total)
+	}
+	exported, err := svc.ExportTickets(ctx, owner, url.Values{"per_page": {"1"}})
+	if err != nil || len(exported) != 2 {
+		t.Fatalf("client export visibility rows=%d err=%v", len(exported), err)
+	}
+	for _, ticket := range exported {
+		if ticket.CreatedBy != owner.ID {
+			t.Fatalf("client export leaked ticket %d", ticket.ID)
+		}
 	}
 	otherList, err := svc.List(ctx, other, url.Values{})
 	if err != nil || otherList.Total != 1 {
@@ -166,5 +175,53 @@ func TestGlobalTicketRequiresOrganizationAndClientCannotChangeStatus(t *testing.
 	}
 	if _, err = svc.List(ctx, global, url.Values{"organization_id": {"not-an-id"}}); err != ErrTicketInvalid {
 		t.Fatalf("invalid global organization filter error=%v", err)
+	}
+}
+
+func TestMonthlyReportGroupsVisibleOpenedAndClosedByAgent(t *testing.T) {
+	ctx := context.Background()
+	svc, client, other, agent, _ := ticketActors(t)
+	at := time.Date(2026, 3, 5, 12, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return at }
+	open, err := svc.Create(ctx, client, 0, "Still open", "Current open ticket", models.PriorityLow, "ops", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Assign(ctx, agent, open.ID, &agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	closed, err := svc.Create(ctx, client, 0, "Closed this month", "Closed in March", models.PriorityMedium, "ops", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Assign(ctx, agent, closed.ID, &agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.ChangeStatus(ctx, agent, closed.ID, models.StatusClosed); err != nil {
+		t.Fatal(err)
+	}
+	otherTicket, err := svc.Create(ctx, other, 0, "Other customer's ticket", "Also open", models.PriorityLow, "ops", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Assign(ctx, agent, otherTicket.ID, &agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	clientRows, err := svc.MonthlyReport(ctx, client, "2026-03")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(clientRows) != 1 || clientRows[0].Opened != 1 || clientRows[0].Closed != 1 || clientRows[0].AgentID == nil || *clientRows[0].AgentID != agent.ID {
+		t.Fatalf("client monthly rows=%+v", clientRows)
+	}
+	agentRows, err := svc.MonthlyReport(ctx, agent, "2026-03")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(agentRows) != 1 || agentRows[0].Opened != 2 || agentRows[0].Closed != 1 {
+		t.Fatalf("agent monthly rows=%+v", agentRows)
+	}
+	if _, err = svc.MonthlyReport(ctx, client, "2026-13"); err != ErrTicketInvalid {
+		t.Fatalf("invalid month error=%v", err)
 	}
 }

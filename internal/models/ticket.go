@@ -35,3 +35,12 @@ type Ticket struct {
 	CreatedAt       time.Time      `json:"created_at"`
 	UpdatedAt       time.Time      `json:"updated_at"`
 }
+
+type MonthlyAgentReport struct {
+	Month          string `json:"month"`
+	OrganizationID int64  `json:"organization_id"`
+	AgentID        *int64 `json:"agent_id,omitempty"`
+	AgentName      string `json:"agent_name"`
+	Opened         int    `json:"opened"`
+	Closed         int    `json:"closed"`
+}

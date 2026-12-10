@@ -40,6 +40,8 @@ type ticketService interface {
 	Assign(context.Context, models.User, int64, *int64) error
 	Delete(context.Context, models.User, int64) error
 	Counts(context.Context, models.User) (map[models.TicketStatus]int, error)
+	ExportTickets(context.Context, models.User, url.Values) ([]models.Ticket, error)
+	MonthlyReport(context.Context, models.User, string) ([]models.MonthlyAgentReport, error)
 }
 type Handler struct {
 	auth    authService

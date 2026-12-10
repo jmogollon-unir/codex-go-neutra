@@ -12,6 +12,7 @@ import (
 )
 
 func (h *Handler) registerTicketRoutes(m *http.ServeMux) {
+	h.registerExportRoutes(m)
 	m.HandleFunc("POST /api/v1/tickets", h.createTicket)
 	m.HandleFunc("GET /api/v1/tickets", h.listTickets)
 	m.HandleFunc("GET /api/v1/tickets/counts/by-status", h.ticketCounts)
@@ -22,6 +23,8 @@ func (h *Handler) registerTicketRoutes(m *http.ServeMux) {
 	m.HandleFunc("PATCH /api/v1/tickets/{ticketID}/assign", h.assignTicket)
 	m.HandleFunc("DELETE /api/v1/tickets/{ticketID}", h.deleteTicket)
 	m.HandleFunc("GET /app/tickets", h.ticketListPage)
+	m.HandleFunc("GET /app/exports", h.exportPage)
+	m.HandleFunc("POST /app/exports", h.exportWeb)
 	m.HandleFunc("GET /app/tickets/new", h.ticketCreatePage)
 	m.HandleFunc("POST /app/tickets/new", h.ticketCreateWeb)
 	m.HandleFunc("GET /app/tickets/{ticketID}/edit", h.ticketEditPage)

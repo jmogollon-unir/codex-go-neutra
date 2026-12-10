@@ -46,7 +46,7 @@ func main() {
 		}
 	}
 	orgs := services.NewOrganizationService(repositories.NewOrganizations(db), mailer, durationEnv("INVITATION_TTL", 72*time.Hour))
-	tickets := services.NewTicketService(repositories.NewTickets(db))
+	tickets := services.NewTicketService(repositories.NewTickets(db), repositories.NewReports(db))
 	addr := os.Getenv("HTTP_ADDR")
 	if addr == "" {
 		port := os.Getenv("PORT")

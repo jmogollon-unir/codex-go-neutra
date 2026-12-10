@@ -17,8 +17,9 @@ var ErrTicketForbidden = errors.New("forbidden for this ticket")
 var ErrTicketInvalid = errors.New("invalid ticket data")
 
 type TicketService struct {
-	repo *repositories.Tickets
-	now  func() time.Time
+	repo    *repositories.Tickets
+	reports *repositories.Reports
+	now     func() time.Time
 }
 type TicketList struct {
 	Items      []models.Ticket `json:"items"`
@@ -28,8 +29,12 @@ type TicketList struct {
 	TotalPages int             `json:"total_pages"`
 }
 
-func NewTicketService(r *repositories.Tickets) *TicketService {
-	return &TicketService{repo: r, now: time.Now}
+func NewTicketService(r *repositories.Tickets, reports ...*repositories.Reports) *TicketService {
+	s := &TicketService{repo: r, now: time.Now}
+	if len(reports) > 0 {
+		s.reports = reports[0]
+	}
+	return s
 }
 func validPriority(v models.TicketPriority) bool {
 	return v == models.PriorityLow || v == models.PriorityMedium || v == models.PriorityHigh || v == models.PriorityUrgent
@@ -212,6 +217,60 @@ func (s *TicketService) List(ctx context.Context, actor models.User, values url.
 	pages := (total + perPage - 1) / perPage
 	return TicketList{Items: items, Page: page, PerPage: perPage, Total: total, TotalPages: pages}, nil
 }
+
+// ExportTickets applies the exact list filters and visibility rules but removes page limits.
+func (s *TicketService) ExportTickets(ctx context.Context, actor models.User, values url.Values) ([]models.Ticket, error) {
+	all := url.Values{}
+	for key, vals := range values {
+		all[key] = append([]string(nil), vals...)
+	}
+	all.Del("page")
+	all.Del("per_page")
+	all.Set("per_page", "100")
+	first, err := s.List(ctx, actor, all)
+	if err != nil {
+		return nil, err
+	}
+	tickets := append([]models.Ticket(nil), first.Items...)
+	for page := 2; page <= first.TotalPages; page++ {
+		all.Set("page", strconv.Itoa(page))
+		next, e := s.List(ctx, actor, all)
+		if e != nil {
+			return nil, e
+		}
+		tickets = append(tickets, next.Items...)
+	}
+	return tickets, nil
+}
+
+func (s *TicketService) MonthlyReport(ctx context.Context, actor models.User, month string) ([]models.MonthlyAgentReport, error) {
+	if s.reports == nil {
+		return nil, errors.New("monthly report repository unavailable")
+	}
+	parsed, err := time.Parse("2006-01", month)
+	if err != nil || parsed.Format("2006-01") != month {
+		return nil, ErrTicketInvalid
+	}
+	orgID, creatorID := int64(0), int64(0)
+	if actor.Role != models.RoleGlobalAdmin {
+		if actor.OrganizationID == nil || !actor.Active {
+			return nil, ErrTicketForbidden
+		}
+		orgID = *actor.OrganizationID
+		if !s.repo.ActiveOrganization(ctx, orgID) {
+			return nil, ErrOrganization
+		}
+		if actor.Role == models.RoleClient {
+			creatorID = actor.ID
+		} else if actor.Role != models.RoleAgent && actor.Role != models.RoleOrgAdmin {
+			return nil, ErrTicketForbidden
+		}
+	}
+	start := time.Date(parsed.Year(), parsed.Month(), 1, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 1, 0)
+	return s.reports.MonthlyByAgent(ctx, orgID, creatorID, month, start, end)
+}
+
 func (s *TicketService) Update(ctx context.Context, actor models.User, id int64, title, description string, priority models.TicketPriority, category string, tags []string) error {
 	t, err := s.Get(ctx, actor, id)
 	if err != nil {

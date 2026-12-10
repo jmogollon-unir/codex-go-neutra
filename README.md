@@ -5,7 +5,9 @@ Aplicación web de gestión de incidencias, desarrollada por módulos. Incluye a
 ## Requisitos y dependencias
 
 - Go 1.27.5 o superior, usando `net/http`, `html/template`, `database/sql` y `testing` de la biblioteca estándar.
-- `modernc.org/sqlite`: driver SQLite puro Go para una base en memoria sin CGO. No se usan otros servicios externos ni dependencias de autenticación.
+- `modernc.org/sqlite`: driver SQLite puro Go para una base en memoria sin CGO.
+- `codeberg.org/go-pdf/fpdf`: generación de resúmenes PDF dentro del proceso con fuentes estándar, sin binarios ni servicios externos.
+- No se usan otros servicios externos ni dependencias de autenticación.
 - El hash de contraseñas usa PBKDF2-HMAC-SHA256 implementado con la biblioteca estándar.
 
 ## Ejecutar
@@ -58,6 +60,15 @@ Los tickets pertenecen a una organización. Prioridades: `baja`, `media`, `alta`
 El listado acepta `q`, `status`, `priority`, `category`, `tag`, `agent_id`, `created_from` y `created_to` (fechas RFC3339 inclusivas), además de `sort`, `dir` (`asc` o `desc`), `page` y `per_page` (máximo 100). `sort` admite `id`, `organization_id`, `title`, `description`, `priority`, `status`, `category`, `created_at`, `updated_at`, `created_by`, `assigned_agent_id` y `tags`. Los clientes solo ven y gestionan sus tickets; los agentes y administradores de organización ven los tickets de su organización; el administrador global puede consultar todas las organizaciones o filtrar por `organization_id`.
 
 El panel web incluye el listado con búsqueda y filtros en `/app/tickets`, creación en `/app/tickets/new` y edición en `/app/tickets/{ticketID}/edit`.
+
+## Reportes y exportación
+
+- `GET /api/v1/tickets/export?format=csv|pdf|zip`: exporta todos los tickets que coincidan con los mismos filtros y visibilidad que `GET /api/v1/tickets`. Acepta los parámetros de filtro documentados arriba, más `filename`; el nombre se limpia y recibe la extensión correspondiente. El ZIP contiene `tickets.csv` y `tickets.pdf`.
+- El CSV incluye los campos del ticket y sus etiquetas. El PDF muestra título, estado, prioridad y fecha de creación.
+- `GET /api/v1/reports/monthly?month=YYYY-MM`: devuelve el resumen JSON de tickets abiertos y cerrados por agente.
+- `GET /api/v1/reports/monthly/export?month=YYYY-MM&filename=...`: exporta el resumen mensual en CSV.
+
+En el resumen, “abiertos” significa tickets cuyo estado actual es `abierto` y que se crearon dentro del mes indicado; “cerrados” son tickets en estado actual `cerrado` cuya última actualización ocurrió en ese mes. Los tickets sin agente asignado se agrupan como “Sin asignar”. Los permisos del informe y de las descargas siguen el alcance de tickets de cada rol. El panel de exportación está en `/app/exports` e incluye formato, nombre de archivo y filtros.
 
 ## Pruebas
 

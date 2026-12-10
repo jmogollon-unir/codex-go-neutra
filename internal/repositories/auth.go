@@ -17,7 +17,7 @@ type Auth struct{ db *sql.DB }
 
 func NewAuth(db *sql.DB) *Auth { return &Auth{db: db} }
 func (r *Auth) CreateUser(ctx context.Context, email, name, hash string, now time.Time) (models.User, error) {
-	res, err := r.db.ExecContext(ctx, `INSERT INTO users(email,name,password_hash,created_at) VALUES(?,?,?,?)`, email, name, hash, now.UTC().Format(time.RFC3339Nano))
+	res, err := r.db.ExecContext(ctx, `INSERT INTO users(email,name,password_hash,role,active,created_at) VALUES(?,?,?,'client',1,?)`, email, name, hash, now.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique constraint") {
 			return models.User{}, ErrDuplicate
@@ -28,12 +28,20 @@ func (r *Auth) CreateUser(ctx context.Context, email, name, hash string, now tim
 	if err != nil {
 		return models.User{}, err
 	}
-	return models.User{ID: id, Email: email, Name: name, CreatedAt: now.UTC()}, nil
+	return models.User{ID: id, Email: email, Name: name, Role: models.RoleClient, Active: true, CreatedAt: now.UTC()}, nil
+}
+func (r *Auth) CreateGlobalAdmin(ctx context.Context, email, name, hash string, now time.Time) error {
+	_, err := r.db.ExecContext(ctx, `INSERT INTO users(email,name,password_hash,role,active,created_at) VALUES(?,?,?,'global_admin',1,?)`, email, name, hash, now.UTC().Format(time.RFC3339Nano))
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unique constraint") {
+		return ErrDuplicate
+	}
+	return err
 }
 func (r *Auth) UserByEmail(ctx context.Context, email string) (models.User, string, error) {
 	var u models.User
 	var hash, created string
-	err := r.db.QueryRowContext(ctx, `SELECT id,email,name,password_hash,created_at FROM users WHERE email=?`, email).Scan(&u.ID, &u.Email, &u.Name, &hash, &created)
+	var orgID sql.NullInt64
+	err := r.db.QueryRowContext(ctx, `SELECT id,email,name,password_hash,role,organization_id,active,created_at FROM users WHERE email=?`, email).Scan(&u.ID, &u.Email, &u.Name, &hash, &u.Role, &orgID, &u.Active, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, "", ErrNotFound
 	}
@@ -41,12 +49,20 @@ func (r *Auth) UserByEmail(ctx context.Context, email string) (models.User, stri
 		return u, "", err
 	}
 	u.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+	if orgID.Valid {
+		u.OrganizationID = &orgID.Int64
+		var active int
+		if e := r.db.QueryRowContext(ctx, `SELECT active FROM organizations WHERE id=?`, orgID.Int64).Scan(&active); e != nil || active == 0 {
+			u.Active = false
+		}
+	}
 	return u, hash, nil
 }
 func (r *Auth) UserByID(ctx context.Context, id int64) (models.User, error) {
 	var u models.User
 	var created string
-	err := r.db.QueryRowContext(ctx, `SELECT id,email,name,created_at FROM users WHERE id=?`, id).Scan(&u.ID, &u.Email, &u.Name, &created)
+	var orgID sql.NullInt64
+	err := r.db.QueryRowContext(ctx, `SELECT id,email,name,role,organization_id,active,created_at FROM users WHERE id=?`, id).Scan(&u.ID, &u.Email, &u.Name, &u.Role, &orgID, &u.Active, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
 	}
@@ -54,6 +70,16 @@ func (r *Auth) UserByID(ctx context.Context, id int64) (models.User, error) {
 		return u, err
 	}
 	u.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+	if orgID.Valid {
+		u.OrganizationID = &orgID.Int64
+		var active int
+		if e := r.db.QueryRowContext(ctx, `SELECT active FROM organizations WHERE id=?`, orgID.Int64).Scan(&active); e != nil || active == 0 {
+			u.Active = false
+		}
+	}
+	if !u.Active {
+		return models.User{}, ErrNotFound
+	}
 	return u, nil
 }
 func (r *Auth) CreateSession(ctx context.Context, s models.Session) error {
@@ -112,6 +138,13 @@ func (r *Auth) ConsumeReset(ctx context.Context, email, codeHash, newHash string
 	return tx.Commit()
 }
 func Init(db *sql.DB) error {
-	_, err := db.Exec(`PRAGMA foreign_keys=ON; CREATE TABLE users(id INTEGER PRIMARY KEY,email TEXT NOT NULL UNIQUE,name TEXT NOT NULL,password_hash TEXT NOT NULL,created_at TEXT NOT NULL); CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires_at TEXT NOT NULL); CREATE TABLE password_resets(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,code_hash TEXT NOT NULL,expires_at TEXT NOT NULL,used INTEGER NOT NULL DEFAULT 0);`)
+	_, err := db.Exec(`PRAGMA foreign_keys=ON;
+	CREATE TABLE organizations(id INTEGER PRIMARY KEY,name TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL);
+	CREATE TABLE users(id INTEGER PRIMARY KEY,email TEXT NOT NULL UNIQUE,name TEXT NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'client',organization_id INTEGER REFERENCES organizations(id),active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL);
+	CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires_at TEXT NOT NULL);
+	CREATE TABLE password_resets(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,code_hash TEXT NOT NULL,expires_at TEXT NOT NULL,used INTEGER NOT NULL DEFAULT 0);
+	CREATE TABLE invitations(token_hash TEXT PRIMARY KEY,email TEXT NOT NULL,organization_id INTEGER NOT NULL REFERENCES organizations(id),role TEXT NOT NULL,expires_at TEXT NOT NULL,used INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL);
+	CREATE INDEX users_org_idx ON users(organization_id,active);
+	`)
 	return err
 }

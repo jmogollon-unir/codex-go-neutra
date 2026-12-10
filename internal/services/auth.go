@@ -58,7 +58,7 @@ func (a *Auth) Register(ctx context.Context, email, name, password string) (mode
 }
 func (a *Auth) Login(ctx context.Context, email, password string) (LoginResult, error) {
 	u, hash, err := a.repo.UserByEmail(ctx, strings.ToLower(strings.TrimSpace(email)))
-	if err != nil || !passwordVerify(hash, password) {
+	if err != nil || !u.Active || !passwordVerify(hash, password) {
 		return LoginResult{}, ErrCredentials
 	}
 	raw := make([]byte, 32)
@@ -71,6 +71,25 @@ func (a *Auth) Login(ctx context.Context, email, password string) (LoginResult, 
 		return LoginResult{}, err
 	}
 	return LoginResult{token, "Bearer", exp, u}, nil
+}
+
+// BootstrapGlobalAdmin provisions the first global administrator from explicit startup configuration.
+func (a *Auth) BootstrapGlobalAdmin(ctx context.Context, email, name, password string) error {
+	user, _, err := a.repo.UserByEmail(ctx, strings.ToLower(strings.TrimSpace(email)))
+	if err == nil {
+		if user.Role == models.RoleGlobalAdmin {
+			return nil
+		}
+		return errors.New("el correo del administrador inicial ya pertenece a otro usuario")
+	}
+	if !errors.Is(err, repositories.ErrNotFound) {
+		return err
+	}
+	parsed, e := netmail.ParseAddress(email)
+	if e != nil || parsed.Address != strings.ToLower(strings.TrimSpace(email)) || strings.TrimSpace(name) == "" || len(password) < 12 {
+		return errors.New("configuración de administrador global inválida")
+	}
+	return a.repo.CreateGlobalAdmin(ctx, strings.ToLower(strings.TrimSpace(email)), strings.TrimSpace(name), passwordHash(password), a.now())
 }
 func (a *Auth) Authenticate(ctx context.Context, token string) (models.User, error) {
 	if token == "" {

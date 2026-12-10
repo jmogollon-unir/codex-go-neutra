@@ -1,6 +1,6 @@
-# TicketFlow · Módulo 1: autenticación y sesiones
+# TicketFlow · Módulos 1 y 2
 
-Aplicación web de gestión de incidencias, desarrollada por módulos. Este primer módulo incorpora registro, inicio y cierre de sesión, consulta de identidad y recuperación de contraseña con código de un solo uso.
+Aplicación web de gestión de incidencias, desarrollada por módulos. Incluye autenticación y sesiones, organizaciones, invitaciones y administración de usuarios con control por roles.
 
 ## Requisitos y dependencias
 
@@ -16,6 +16,8 @@ go run ./cmd/ticketflow
 
 Configuración opcional por entorno: `HTTP_ADDR` (por defecto `:8080`), `PORT`, `TOKEN_TTL` (por defecto `24h`) y `RECOVERY_CODE_TTL` (por defecto `30m`). La base de datos se crea nueva en memoria en cada arranque.
 
+Para crear el primer administrador global, configura `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_NAME` y `BOOTSTRAP_ADMIN_PASSWORD` al arrancar. El proceso solo lo crea cuando se proporcionan correo y contraseña; la contraseña debe tener al menos 12 caracteres. Las invitaciones caducan según `INVITATION_TTL` (por defecto `72h`).
+
 ## API
 
 - `POST /api/v1/auth/register`: JSON `{ "email", "name", "password" }`, devuelve el usuario sin datos secretos.
@@ -26,6 +28,20 @@ Configuración opcional por entorno: `HTTP_ADDR` (por defecto `:8080`), `PORT`, 
 - `POST /api/v1/auth/reset`: JSON `{ "email", "code", "password" }`; consume el código una sola vez y revoca las sesiones activas.
 
 Las páginas del panel se sirven en `/app/register`, `/app/login` y `/app/recovery`; después de pedir recuperación se muestra el formulario `/app/reset`. Los códigos de correo se capturan mediante `mail.Memory` para uso en pruebas.
+
+## Organizaciones y roles
+
+Los roles son `global_admin`, `org_admin`, `agent` y `client`. El registro público asigna `client`; el primer `global_admin` se aprovisiona con las variables de arranque. El administrador global puede crear, consultar, listar y desactivar organizaciones. Al desactivar una organización se desactivan sus miembros y se invalidan sus sesiones al autenticar.
+
+- `POST /api/v1/organizations` y `GET /api/v1/organizations`: crear y listar organizaciones (administrador global).
+- `GET /api/v1/organizations/{organizationID}` y `DELETE /api/v1/organizations/{organizationID}`: consultar y desactivar (administrador global).
+- `GET /api/v1/organizations/{organizationID}/users`: listar usuarios. El administrador de organización solo accede a su organización; el global puede acceder a cualquiera.
+- `POST /api/v1/organizations/{organizationID}/invitations`: invita por `{ "email", "role" }`. El correo contiene un enlace de aceptación de un solo uso.
+- `POST /api/v1/invitations/accept`: consume `{ "token", "name", "password" }` y crea la cuenta con el rol y organización invitados.
+- `PATCH /api/v1/organizations/{organizationID}/users/{userID}/role` con `{ "role" }`: cambiar rol.
+- `POST /api/v1/organizations/{organizationID}/users/{userID}/deactivate` y `/reactivate`: cambiar el estado. Las cuentas desactivadas no pueden iniciar sesión y se revocan sus sesiones.
+
+La gestión web de usuarios está en `/app/users`; un administrador de organización entra directamente a su organización y el administrador global indica `?organization_id={id}`. La aceptación de invitaciones se sirve en `/app/accept-invitation`.
 
 ## Pruebas
 

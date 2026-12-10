@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"time"
 
 	"ticketflow/internal/models"
 	"ticketflow/internal/services"
@@ -20,10 +19,27 @@ type authService interface {
 	RequestRecovery(context.Context, string) error
 	ResetPassword(context.Context, string, string, string) error
 }
-type Handler struct{ auth authService }
+type organizationService interface {
+	Create(models.User, string) (models.Organization, error)
+	List(models.User) ([]models.Organization, error)
+	Get(models.User, int64) (models.Organization, error)
+	DeactivateOrganization(models.User, int64) error
+	ListUsers(context.Context, models.User, int64) ([]models.User, error)
+	Invite(context.Context, models.User, int64, string, models.Role, string) error
+	AcceptInvitation(context.Context, string, string, string) (models.User, error)
+	ChangeRole(context.Context, models.User, int64, int64, models.Role) error
+	SetUserActive(context.Context, models.User, int64, int64, bool) error
+}
+type Handler struct {
+	auth authService
+	orgs organizationService
+}
 
-func New(a authService) http.Handler {
-	h := &Handler{a}
+func New(a authService, orgs ...organizationService) http.Handler {
+	h := &Handler{auth: a}
+	if len(orgs) > 0 {
+		h.orgs = orgs[0]
+	}
 	m := http.NewServeMux()
 	m.HandleFunc("POST /api/v1/auth/register", h.register)
 	m.HandleFunc("POST /api/v1/auth/login", h.login)
@@ -31,6 +47,9 @@ func New(a authService) http.Handler {
 	m.HandleFunc("GET /api/v1/auth/me", h.me)
 	m.HandleFunc("POST /api/v1/auth/recovery", h.recovery)
 	m.HandleFunc("POST /api/v1/auth/reset", h.reset)
+	if h.orgs != nil {
+		h.registerOrganizationRoutes(m)
+	}
 	m.HandleFunc("GET /app/register", h.registerPage)
 	m.HandleFunc("POST /app/register", h.registerWeb)
 	m.HandleFunc("GET /app/login", h.loginPage)
@@ -196,5 +215,3 @@ func (h *Handler) resetWeb(w http.ResponseWriter, r *http.Request) {
 	}
 	http.Redirect(w, r, "/app/login?reset=1", http.StatusSeeOther)
 }
-
-var _ = time.Second

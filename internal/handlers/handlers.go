@@ -1,0 +1,200 @@
+package handlers
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+
+	"ticketflow/internal/models"
+	"ticketflow/internal/services"
+	"ticketflow/internal/templates"
+)
+
+type authService interface {
+	Register(context.Context, string, string, string) (models.User, error)
+	Login(context.Context, string, string) (services.LoginResult, error)
+	Authenticate(context.Context, string) (models.User, error)
+	Logout(context.Context, string) error
+	RequestRecovery(context.Context, string) error
+	ResetPassword(context.Context, string, string, string) error
+}
+type Handler struct{ auth authService }
+
+func New(a authService) http.Handler {
+	h := &Handler{a}
+	m := http.NewServeMux()
+	m.HandleFunc("POST /api/v1/auth/register", h.register)
+	m.HandleFunc("POST /api/v1/auth/login", h.login)
+	m.HandleFunc("POST /api/v1/auth/logout", h.logout)
+	m.HandleFunc("GET /api/v1/auth/me", h.me)
+	m.HandleFunc("POST /api/v1/auth/recovery", h.recovery)
+	m.HandleFunc("POST /api/v1/auth/reset", h.reset)
+	m.HandleFunc("GET /app/register", h.registerPage)
+	m.HandleFunc("POST /app/register", h.registerWeb)
+	m.HandleFunc("GET /app/login", h.loginPage)
+	m.HandleFunc("POST /app/login", h.loginWeb)
+	m.HandleFunc("GET /app/recovery", h.recoveryPage)
+	m.HandleFunc("POST /app/recovery", h.recoveryWeb)
+	m.HandleFunc("GET /app/reset", h.resetPage)
+	m.HandleFunc("POST /app/reset", h.resetWeb)
+	return m
+}
+func jsonOut(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	if v != nil {
+		_ = json.NewEncoder(w).Encode(v)
+	}
+}
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		jsonOut(w, 400, map[string]string{"error": "JSON no válido"})
+		return false
+	}
+	return true
+}
+func token(r *http.Request) string {
+	v := strings.TrimSpace(r.Header.Get("Authorization"))
+	if strings.HasPrefix(v, "Bearer ") {
+		return strings.TrimSpace(strings.TrimPrefix(v, "Bearer "))
+	}
+	return ""
+}
+func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
+	var v struct{ Email, Name, Password string }
+	if !decode(w, r, &v) {
+		return
+	}
+	u, e := h.auth.Register(r.Context(), v.Email, v.Name, v.Password)
+	if e != nil {
+		jsonOut(w, 422, map[string]string{"error": e.Error()})
+		return
+	}
+	jsonOut(w, 201, u)
+}
+func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
+	var v struct{ Email, Password string }
+	if !decode(w, r, &v) {
+		return
+	}
+	out, e := h.auth.Login(r.Context(), v.Email, v.Password)
+	if e != nil {
+		jsonOut(w, 401, map[string]string{"error": "correo o contraseña incorrectos"})
+		return
+	}
+	jsonOut(w, 200, out)
+}
+func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
+	_ = h.auth.Logout(r.Context(), token(r))
+	jsonOut(w, 204, nil)
+}
+func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
+	u, e := h.auth.Authenticate(r.Context(), token(r))
+	if e != nil {
+		jsonOut(w, 401, map[string]string{"error": "no autenticado"})
+		return
+	}
+	jsonOut(w, 200, u)
+}
+func (h *Handler) recovery(w http.ResponseWriter, r *http.Request) {
+	var v struct{ Email string }
+	if !decode(w, r, &v) {
+		return
+	}
+	if e := h.auth.RequestRecovery(r.Context(), v.Email); e != nil {
+		jsonOut(w, 400, map[string]string{"error": "no se pudo procesar la solicitud"})
+		return
+	}
+	jsonOut(w, 202, map[string]string{"message": "Si el correo está registrado, recibirás un código."})
+}
+func (h *Handler) reset(w http.ResponseWriter, r *http.Request) {
+	var v struct{ Email, Code, Password string }
+	if !decode(w, r, &v) {
+		return
+	}
+	if e := h.auth.ResetPassword(r.Context(), v.Email, v.Code, v.Password); e != nil {
+		jsonOut(w, 400, map[string]string{"error": "código inválido o expirado, o contraseña no válida"})
+		return
+	}
+	jsonOut(w, 204, nil)
+}
+func render(w http.ResponseWriter, status int, kind, title string, p templates.Page) {
+	p.Kind = kind
+	p.Title = title
+	templates.Render(w, status, p)
+}
+func form(w http.ResponseWriter, r *http.Request) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	return r.ParseForm() == nil
+}
+func (h *Handler) registerPage(w http.ResponseWriter, _ *http.Request) {
+	render(w, 200, "register", "Crear cuenta", templates.Page{})
+}
+func (h *Handler) registerWeb(w http.ResponseWriter, r *http.Request) {
+	if !form(w, r) {
+		http.Error(w, "Formulario inválido", 400)
+		return
+	}
+	email, name := r.FormValue("email"), r.FormValue("name")
+	_, e := h.auth.Register(r.Context(), email, name, r.FormValue("password"))
+	if e != nil {
+		render(w, 422, "register", "Crear cuenta", templates.Page{Email: email, Name: name, Error: e.Error()})
+		return
+	}
+	http.Redirect(w, r, "/app/login?registered=1", http.StatusSeeOther)
+}
+func (h *Handler) loginPage(w http.ResponseWriter, r *http.Request) {
+	note := ""
+	if r.URL.Query().Has("registered") {
+		note = "Cuenta creada. Ya puedes iniciar sesión."
+	}
+	render(w, 200, "login", "Iniciar sesión", templates.Page{Notice: note})
+}
+func (h *Handler) loginWeb(w http.ResponseWriter, r *http.Request) {
+	if !form(w, r) {
+		http.Error(w, "Formulario inválido", 400)
+		return
+	}
+	out, e := h.auth.Login(r.Context(), r.FormValue("email"), r.FormValue("password"))
+	if e != nil {
+		render(w, 401, "login", "Iniciar sesión", templates.Page{Email: r.FormValue("email"), Error: "Correo o contraseña incorrectos."})
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: "ticketflow_token", Value: out.Token, Path: "/app", Expires: out.ExpiresAt, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	http.Redirect(w, r, "/app/", http.StatusSeeOther)
+}
+func (h *Handler) recoveryPage(w http.ResponseWriter, _ *http.Request) {
+	render(w, 200, "recovery", "Recuperar contraseña", templates.Page{})
+}
+func (h *Handler) recoveryWeb(w http.ResponseWriter, r *http.Request) {
+	if !form(w, r) {
+		http.Error(w, "Formulario inválido", 400)
+		return
+	}
+	email := r.FormValue("email")
+	if e := h.auth.RequestRecovery(r.Context(), email); e != nil {
+		render(w, 400, "recovery", "Recuperar contraseña", templates.Page{Email: email, Error: "No se pudo procesar la solicitud."})
+		return
+	}
+	http.Redirect(w, r, "/app/reset", http.StatusSeeOther)
+}
+func (h *Handler) resetPage(w http.ResponseWriter, r *http.Request) {
+	render(w, 200, "reset", "Cambiar contraseña", templates.Page{Email: r.URL.Query().Get("email")})
+}
+func (h *Handler) resetWeb(w http.ResponseWriter, r *http.Request) {
+	if !form(w, r) {
+		http.Error(w, "Formulario inválido", 400)
+		return
+	}
+	email := r.FormValue("email")
+	if e := h.auth.ResetPassword(r.Context(), email, r.FormValue("code"), r.FormValue("password")); e != nil {
+		render(w, 400, "reset", "Cambiar contraseña", templates.Page{Email: email, Error: "Código inválido o expirado, o contraseña no válida."})
+		return
+	}
+	http.Redirect(w, r, "/app/login?reset=1", http.StatusSeeOther)
+}
+
+var _ = time.Second

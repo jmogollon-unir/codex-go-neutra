@@ -1,0 +1,117 @@
+package repositories
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+
+	"ticketflow/internal/models"
+)
+
+var ErrNotFound = errors.New("not found")
+var ErrDuplicate = errors.New("duplicate")
+
+type Auth struct{ db *sql.DB }
+
+func NewAuth(db *sql.DB) *Auth { return &Auth{db: db} }
+func (r *Auth) CreateUser(ctx context.Context, email, name, hash string, now time.Time) (models.User, error) {
+	res, err := r.db.ExecContext(ctx, `INSERT INTO users(email,name,password_hash,created_at) VALUES(?,?,?,?)`, email, name, hash, now.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique constraint") {
+			return models.User{}, ErrDuplicate
+		}
+		return models.User{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return models.User{}, err
+	}
+	return models.User{ID: id, Email: email, Name: name, CreatedAt: now.UTC()}, nil
+}
+func (r *Auth) UserByEmail(ctx context.Context, email string) (models.User, string, error) {
+	var u models.User
+	var hash, created string
+	err := r.db.QueryRowContext(ctx, `SELECT id,email,name,password_hash,created_at FROM users WHERE email=?`, email).Scan(&u.ID, &u.Email, &u.Name, &hash, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return u, "", ErrNotFound
+	}
+	if err != nil {
+		return u, "", err
+	}
+	u.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+	return u, hash, nil
+}
+func (r *Auth) UserByID(ctx context.Context, id int64) (models.User, error) {
+	var u models.User
+	var created string
+	err := r.db.QueryRowContext(ctx, `SELECT id,email,name,created_at FROM users WHERE id=?`, id).Scan(&u.ID, &u.Email, &u.Name, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return u, ErrNotFound
+	}
+	if err != nil {
+		return u, err
+	}
+	u.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+	return u, nil
+}
+func (r *Auth) CreateSession(ctx context.Context, s models.Session) error {
+	_, err := r.db.ExecContext(ctx, `INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)`, s.TokenHash, s.UserID, s.ExpiresAt.UTC().Format(time.RFC3339Nano))
+	return err
+}
+func (r *Auth) SessionUser(ctx context.Context, hash string, now time.Time) (models.User, error) {
+	var id int64
+	var exp string
+	err := r.db.QueryRowContext(ctx, `SELECT user_id,expires_at FROM sessions WHERE token_hash=?`, hash).Scan(&id, &exp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return models.User{}, ErrNotFound
+	}
+	if err != nil {
+		return models.User{}, err
+	}
+	expires, _ := time.Parse(time.RFC3339Nano, exp)
+	if !now.Before(expires) {
+		_, _ = r.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash=?`, hash)
+		return models.User{}, ErrNotFound
+	}
+	return r.UserByID(ctx, id)
+}
+func (r *Auth) DeleteSession(ctx context.Context, hash string) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash=?`, hash)
+	return err
+}
+func (r *Auth) SaveReset(ctx context.Context, userID int64, hash string, expires time.Time) error {
+	_, err := r.db.ExecContext(ctx, `INSERT INTO password_resets(user_id,code_hash,expires_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET code_hash=excluded.code_hash,expires_at=excluded.expires_at,used=0`, userID, hash, expires.UTC().Format(time.RFC3339Nano))
+	return err
+}
+func (r *Auth) ConsumeReset(ctx context.Context, email, codeHash, newHash string, now time.Time) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var id int64
+	err = tx.QueryRowContext(ctx, `SELECT u.id FROM users u JOIN password_resets p ON p.user_id=u.id WHERE u.email=? AND p.code_hash=? AND p.used=0 AND p.expires_at>?`, email, codeHash, now.UTC().Format(time.RFC3339Nano)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE users SET password_hash=? WHERE id=?`, newHash, id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE password_resets SET used=1 WHERE user_id=?`, id); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id=?`, id)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func Init(db *sql.DB) error {
+	_, err := db.Exec(`PRAGMA foreign_keys=ON; CREATE TABLE users(id INTEGER PRIMARY KEY,email TEXT NOT NULL UNIQUE,name TEXT NOT NULL,password_hash TEXT NOT NULL,created_at TEXT NOT NULL); CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires_at TEXT NOT NULL); CREATE TABLE password_resets(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,code_hash TEXT NOT NULL,expires_at TEXT NOT NULL,used INTEGER NOT NULL DEFAULT 0);`)
+	return err
+}

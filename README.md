@@ -10,15 +10,23 @@ Aplicación web de gestión de incidencias, desarrollada por módulos. Incluye a
 - No se usan otros servicios externos ni dependencias de autenticación.
 - El hash de contraseñas usa PBKDF2-HMAC-SHA256 implementado con la biblioteca estándar.
 
-## Ejecutar
+## Instalación y ejecución
+
+Se necesita Go 1.27.5. Desde la raíz del repositorio descarga las dependencias declaradas en `go.mod`:
+
+```sh
+go mod download
+```
+
+La base SQLite se crea en memoria al iniciar la aplicación. Configuración opcional: `HTTP_ADDR` (por defecto `:8080`), `PORT`, `TOKEN_TTL` (por defecto `24h`), `RECOVERY_CODE_TTL` (por defecto `30m`) e `INVITATION_TTL` (por defecto `72h`). Para aprovisionar el primer administrador global, define `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_NAME` y `BOOTSTRAP_ADMIN_PASSWORD`; la contraseña debe tener al menos 12 caracteres.
+
+Arranca la aplicación con:
 
 ```sh
 go run ./cmd/ticketflow
 ```
 
-Configuración opcional por entorno: `HTTP_ADDR` (por defecto `:8080`), `PORT`, `TOKEN_TTL` (por defecto `24h`) y `RECOVERY_CODE_TTL` (por defecto `30m`). La base de datos se crea nueva en memoria en cada arranque.
-
-Para crear el primer administrador global, configura `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_NAME` y `BOOTSTRAP_ADMIN_PASSWORD` al arrancar. El proceso solo lo crea cuando se proporcionan correo y contraseña; la contraseña debe tener al menos 12 caracteres. Las invitaciones caducan según `INVITATION_TTL` (por defecto `72h`).
+Los mensajes enviados por correo se guardan en memoria en esta aplicación y desaparecen al reiniciar.
 
 ## API
 
@@ -29,7 +37,7 @@ Para crear el primer administrador global, configura `BOOTSTRAP_ADMIN_EMAIL`, `B
 - `POST /api/v1/auth/recovery`: JSON `{ "email" }`; solicita un código y no revela si la cuenta existe.
 - `POST /api/v1/auth/reset`: JSON `{ "email", "code", "password" }`; consume el código una sola vez y revoca las sesiones activas.
 
-Las páginas del panel se sirven en `/app/register`, `/app/login` y `/app/recovery`; después de pedir recuperación se muestra el formulario `/app/reset`. Los códigos de correo se capturan mediante `mail.Memory` para uso en pruebas.
+Las páginas del panel se sirven en `/app/register`, `/app/login` y `/app/recovery`; después de pedir recuperación se muestra el formulario `/app/reset`. Los códigos de recuperación e invitación se guardan mediante `mail.Memory` para uso en pruebas.
 
 ## Organizaciones y roles
 
@@ -82,6 +90,15 @@ Al asignar un ticket se notifica al agente; al cambiar de estado, al creador; al
 
 ## Pruebas
 
+Descarga las dependencias y ejecuta todas las pruebas automatizadas:
+
 ```sh
-go test ./...
+go mod download
+go test -count=1 ./...
+```
+
+Para compilar todos los paquetes sin arrancar el servidor:
+
+```sh
+go build ./...
 ```

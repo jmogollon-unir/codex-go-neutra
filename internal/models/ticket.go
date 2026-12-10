@@ -44,3 +44,22 @@ type MonthlyAgentReport struct {
 	Opened         int    `json:"opened"`
 	Closed         int    `json:"closed"`
 }
+
+type AuditEntry struct {
+	ID             int64          `json:"id"`
+	UserID         int64          `json:"user_id"`
+	OrganizationID *int64         `json:"organization_id,omitempty"`
+	At             time.Time      `json:"at"`
+	Action         string         `json:"action"`
+	Data           map[string]any `json:"data"`
+}
+
+type Notification struct {
+	ID        int64      `json:"id"`
+	UserID    int64      `json:"user_id"`
+	Type      string     `json:"type"`
+	Title     string     `json:"title"`
+	Body      string     `json:"body"`
+	CreatedAt time.Time  `json:"created_at"`
+	ReadAt    *time.Time `json:"read_at,omitempty"`
+}

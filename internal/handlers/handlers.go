@@ -3,9 +3,11 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"ticketflow/internal/models"
 	"ticketflow/internal/services"
@@ -42,11 +44,18 @@ type ticketService interface {
 	Counts(context.Context, models.User) (map[models.TicketStatus]int, error)
 	ExportTickets(context.Context, models.User, url.Values) ([]models.Ticket, error)
 	MonthlyReport(context.Context, models.User, string) ([]models.MonthlyAgentReport, error)
+	RecordExport(context.Context, models.User, string, url.Values, int) error
+	RecordMonthlyExport(context.Context, models.User, string, int) error
+}
+type activityService interface {
+	ListAudit(context.Context, models.User, url.Values) ([]models.AuditEntry, int, error)
+	ListNotifications(context.Context, models.User) ([]models.Notification, error)
 }
 type Handler struct {
-	auth    authService
-	orgs    organizationService
-	tickets ticketService
+	auth     authService
+	orgs     organizationService
+	tickets  ticketService
+	activity activityService
 }
 
 func New(a authService, orgs ...organizationService) http.Handler {
@@ -56,8 +65,11 @@ func New(a authService, orgs ...organizationService) http.Handler {
 	}
 	return NewWithModules(a, o, nil)
 }
-func NewWithModules(a authService, orgs organizationService, tickets ticketService) http.Handler {
+func NewWithModules(a authService, orgs organizationService, tickets ticketService, activities ...activityService) http.Handler {
 	h := &Handler{auth: a, orgs: orgs, tickets: tickets}
+	if len(activities) > 0 {
+		h.activity = activities[0]
+	}
 	m := http.NewServeMux()
 	m.HandleFunc("POST /api/v1/auth/register", h.register)
 	m.HandleFunc("POST /api/v1/auth/login", h.login)
@@ -71,6 +83,9 @@ func NewWithModules(a authService, orgs organizationService, tickets ticketServi
 	if h.tickets != nil {
 		h.registerTicketRoutes(m)
 	}
+	if h.activity != nil {
+		h.registerActivityRoutes(m)
+	}
 	m.HandleFunc("GET /app/register", h.registerPage)
 	m.HandleFunc("POST /app/register", h.registerWeb)
 	m.HandleFunc("GET /app/login", h.loginPage)
@@ -79,7 +94,39 @@ func NewWithModules(a authService, orgs organizationService, tickets ticketServi
 	m.HandleFunc("POST /app/recovery", h.recoveryWeb)
 	m.HandleFunc("GET /app/reset", h.resetPage)
 	m.HandleFunc("POST /app/reset", h.resetWeb)
-	return m
+	return requestLogging(m)
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if w.status != 0 {
+		return
+	}
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+func (w *statusWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(p)
+}
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func requestLogging(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w}
+		next.ServeHTTP(sw, r)
+		status := sw.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		slog.InfoContext(r.Context(), "http request", "method", r.Method, "path", r.URL.Path, "status", status, "duration_ms", time.Since(start).Milliseconds())
+	})
 }
 func jsonOut(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -128,7 +175,10 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	jsonOut(w, 200, out)
 }
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
-	_ = h.auth.Logout(r.Context(), token(r))
+	if err := h.auth.Logout(r.Context(), token(r)); err != nil {
+		jsonOut(w, http.StatusInternalServerError, map[string]string{"error": "no se pudo cerrar la sesión"})
+		return
+	}
 	jsonOut(w, 204, nil)
 }
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {

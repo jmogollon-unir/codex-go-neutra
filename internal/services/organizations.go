@@ -22,12 +22,17 @@ var ErrInvitation = errors.New("invitation invalid or expired")
 type OrganizationService struct {
 	repo      *repositories.Organizations
 	mail      mail.Sender
+	activity  *Activity
 	inviteTTL time.Duration
 	now       func() time.Time
 }
 
-func NewOrganizationService(repo *repositories.Organizations, m mail.Sender, ttl time.Duration) *OrganizationService {
-	return &OrganizationService{repo: repo, mail: m, inviteTTL: ttl, now: time.Now}
+func NewOrganizationService(repo *repositories.Organizations, m mail.Sender, ttl time.Duration, activity ...*Activity) *OrganizationService {
+	s := &OrganizationService{repo: repo, mail: m, inviteTTL: ttl, now: time.Now}
+	if len(activity) > 0 {
+		s.activity = activity[0]
+	}
+	return s
 }
 func (s *OrganizationService) Create(actor models.User, name string) (models.Organization, error) {
 	if actor.Role != models.RoleGlobalAdmin {
@@ -95,7 +100,16 @@ func (s *OrganizationService) Invite(ctx context.Context, actor models.User, org
 		return err
 	}
 	link := strings.TrimRight(baseURL, "/") + "/app/accept-invitation?token=" + token
-	return s.mail.Send(ctx, mail.Message{To: email, Subject: "Invitación a TicketFlow", Body: fmt.Sprintf("Acepta la invitación en este enlace: %s", link), CreatedAt: now})
+	subject, body := "Invitación a TicketFlow", fmt.Sprintf("Acepta la invitación en este enlace: %s", link)
+	if s.activity != nil {
+		if err = s.activity.QueueEmail(ctx, email, "invitation", subject, body); err != nil {
+			return err
+		}
+		if err = s.activity.RecordInOrg(ctx, actor, &orgID, "user.invited", map[string]any{"email": email, "role": role, "organization_id": orgID}); err != nil {
+			return err
+		}
+	}
+	return s.mail.Send(ctx, mail.Message{To: email, Subject: subject, Body: body, CreatedAt: now})
 }
 func (s *OrganizationService) AcceptInvitation(ctx context.Context, token, name, password string) (models.User, error) {
 	if len(password) < 8 || strings.TrimSpace(name) == "" {
@@ -117,7 +131,17 @@ func (s *OrganizationService) ChangeRole(ctx context.Context, actor models.User,
 	if role != models.RoleOrgAdmin && role != models.RoleAgent && role != models.RoleClient {
 		return errors.New("rol no válido")
 	}
-	return s.repo.SetRole(ctx, userID, orgID, role)
+	oldRole, err := s.activityRole(ctx, userID, orgID)
+	if err != nil {
+		return err
+	}
+	if err = s.repo.SetRole(ctx, userID, orgID, role); err != nil {
+		return err
+	}
+	if s.activity != nil {
+		return s.activity.RecordInOrg(ctx, actor, &orgID, "user.role_changed", map[string]any{"user_id": userID, "from": oldRole, "to": role})
+	}
+	return nil
 }
 func (s *OrganizationService) SetUserActive(ctx context.Context, actor models.User, orgID, userID int64, active bool) error {
 	if err := s.scope(actor, orgID); err != nil {
@@ -126,5 +150,31 @@ func (s *OrganizationService) SetUserActive(ctx context.Context, actor models.Us
 	if actor.Role == models.RoleOrgAdmin && actor.ID == userID {
 		return ErrForbidden
 	}
-	return s.repo.SetActive(ctx, userID, orgID, active)
+	if err := s.repo.SetActive(ctx, userID, orgID, active); err != nil {
+		return err
+	}
+	if s.activity != nil {
+		action := "user.deactivated"
+		if active {
+			action = "user.reactivated"
+		}
+		return s.activity.RecordInOrg(ctx, actor, &orgID, action, map[string]any{"user_id": userID})
+	}
+	return nil
+}
+
+func (s *OrganizationService) activityRole(ctx context.Context, userID, orgID int64) (models.Role, error) {
+	if s.activity != nil {
+		return s.activity.repo.UserRole(ctx, userID, orgID)
+	}
+	users, err := s.repo.ListUsers(ctx, orgID)
+	if err != nil {
+		return "", err
+	}
+	for _, user := range users {
+		if user.ID == userID {
+			return user.Role, nil
+		}
+	}
+	return "", repositories.ErrNotFound
 }

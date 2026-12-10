@@ -146,6 +146,10 @@ func Init(db *sql.DB) error {
 	CREATE TABLE invitations(token_hash TEXT PRIMARY KEY,email TEXT NOT NULL,organization_id INTEGER NOT NULL REFERENCES organizations(id),role TEXT NOT NULL,expires_at TEXT NOT NULL,used INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL);
 	CREATE TABLE tickets(id INTEGER PRIMARY KEY,organization_id INTEGER NOT NULL REFERENCES organizations(id),title TEXT NOT NULL,description TEXT NOT NULL,priority TEXT NOT NULL,status TEXT NOT NULL,category TEXT NOT NULL,created_by INTEGER NOT NULL REFERENCES users(id),assigned_agent_id INTEGER REFERENCES users(id),created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
 	CREATE TABLE ticket_tags(ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,tag TEXT NOT NULL,PRIMARY KEY(ticket_id,tag));
+	CREATE TABLE audit_events(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),organization_id INTEGER REFERENCES organizations(id),occurred_at TEXT NOT NULL,action TEXT NOT NULL,data_json TEXT NOT NULL);
+	CREATE INDEX audit_org_time_idx ON audit_events(organization_id,occurred_at);
+	CREATE TABLE notifications(id INTEGER PRIMARY KEY,user_id INTEGER REFERENCES users(id),recipient_email TEXT NOT NULL,type TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,created_at TEXT NOT NULL,read_at TEXT);
+	CREATE INDEX notifications_user_time_idx ON notifications(user_id,created_at);
 	CREATE INDEX users_org_idx ON users(organization_id,active);
 	CREATE INDEX tickets_org_idx ON tickets(organization_id,created_at);
 	CREATE INDEX tickets_status_idx ON tickets(status);

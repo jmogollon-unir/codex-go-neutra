@@ -1,6 +1,6 @@
-# TicketFlow · Módulos 1, 2 y 3
+# TicketFlow · Módulos 1 a 5
 
-Aplicación web de gestión de incidencias, desarrollada por módulos. Incluye autenticación y sesiones, organizaciones y usuarios con control por roles, y gestión de tickets de soporte.
+Aplicación web de gestión de incidencias, desarrollada por módulos. Incluye autenticación y sesiones, organizaciones y usuarios con control por roles, tickets, exportaciones, auditoría, registros estructurados y notificaciones.
 
 ## Requisitos y dependencias
 
@@ -69,6 +69,16 @@ El panel web incluye el listado con búsqueda y filtros en `/app/tickets`, creac
 - `GET /api/v1/reports/monthly/export?month=YYYY-MM&filename=...`: exporta el resumen mensual en CSV.
 
 En el resumen, “abiertos” significa tickets cuyo estado actual es `abierto` y que se crearon dentro del mes indicado; “cerrados” son tickets en estado actual `cerrado` cuya última actualización ocurrió en ese mes. Los tickets sin agente asignado se agrupan como “Sin asignar”. Los permisos del informe y de las descargas siguen el alcance de tickets de cada rol. El panel de exportación está en `/app/exports` e incluye formato, nombre de archivo y filtros.
+
+## Auditoría, logs y notificaciones
+
+- `GET /api/v1/audit`: consulta paginada de eventos. Admite `action`, `user_id`, `limit` (1–100) y `offset`. Solo acceden administradores globales y de organización; estos últimos ven únicamente los eventos de su organización.
+- `GET /api/v1/notifications`: lista las notificaciones de la cuenta autenticada.
+- `/app/audit`: panel web de auditoría para administradores.
+
+Se registran inicios y cierres de sesión, invitaciones, cambios de rol, creación, actualización, asignación, cambio de estado y eliminación de tickets, además de exportaciones. Los datos del evento incluyen el usuario, fecha, organización cuando aplica, acción y detalles relevantes. El servidor y la capa HTTP escriben logs JSON estructurados.
+
+Al asignar un ticket se notifica al agente; al cambiar de estado, al creador; al invitar, se envía el correo de invitación. Los mensajes se envían por `mail.Sender` y quedan guardados por `mail.Memory`; las notificaciones de invitación se asocian a la cuenta cuando acepta la invitación.
 
 ## Pruebas
 

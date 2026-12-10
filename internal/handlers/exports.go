@@ -60,6 +60,10 @@ func (h *Handler) writeTicketExport(w http.ResponseWriter, r *http.Request, acto
 		h.ticketError(w, err)
 		return
 	}
+	if err = h.tickets.RecordExport(r.Context(), actor, format, values, len(tickets)); err != nil {
+		h.ticketError(w, err)
+		return
+	}
 	name := downloadFilename(values.Get("filename"), "tickets", ext)
 	writeDownload(w, http.StatusOK, contentType, name, data)
 }
@@ -88,6 +92,10 @@ func (h *Handler) exportMonthlyReport(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := exports.MonthlyCSV(rows)
 	if err != nil {
+		h.ticketError(w, err)
+		return
+	}
+	if err = h.tickets.RecordMonthlyExport(r.Context(), actor, month, len(rows)); err != nil {
 		h.ticketError(w, err)
 		return
 	}

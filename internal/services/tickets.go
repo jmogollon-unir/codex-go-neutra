@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,9 +18,10 @@ var ErrTicketForbidden = errors.New("forbidden for this ticket")
 var ErrTicketInvalid = errors.New("invalid ticket data")
 
 type TicketService struct {
-	repo    *repositories.Tickets
-	reports *repositories.Reports
-	now     func() time.Time
+	repo     *repositories.Tickets
+	reports  *repositories.Reports
+	activity *Activity
+	now      func() time.Time
 }
 type TicketList struct {
 	Items      []models.Ticket `json:"items"`
@@ -29,10 +31,15 @@ type TicketList struct {
 	TotalPages int             `json:"total_pages"`
 }
 
-func NewTicketService(r *repositories.Tickets, reports ...*repositories.Reports) *TicketService {
+func NewTicketService(r *repositories.Tickets, dependencies ...any) *TicketService {
 	s := &TicketService{repo: r, now: time.Now}
-	if len(reports) > 0 {
-		s.reports = reports[0]
+	for _, dependency := range dependencies {
+		switch v := dependency.(type) {
+		case *repositories.Reports:
+			s.reports = v
+		case *Activity:
+			s.activity = v
+		}
 	}
 	return s
 }
@@ -117,6 +124,12 @@ func (s *TicketService) Create(ctx context.Context, actor models.User, requested
 	ticket := models.Ticket{OrganizationID: orgID, Title: title, Description: description, Priority: priority, Status: models.StatusOpen, Category: category, Tags: normalized, CreatedBy: actor.ID}
 	if err = s.repo.Create(ctx, &ticket, s.now()); err != nil {
 		return models.Ticket{}, err
+	}
+	if s.activity != nil {
+		if err = s.activity.RecordInOrg(ctx, actor, &orgID, "ticket.created", map[string]any{"ticket_id": ticket.ID, "title": ticket.Title, "priority": ticket.Priority, "status": ticket.Status, "category": ticket.Category, "tags": ticket.Tags}); err != nil {
+			_ = s.repo.Delete(ctx, ticket.ID)
+			return models.Ticket{}, err
+		}
 	}
 	return ticket, nil
 }
@@ -285,6 +298,7 @@ func (s *TicketService) Update(ctx context.Context, actor models.User, id int64,
 	if title == "" || len(title) > 200 || description == "" || len(description) > 20000 || category == "" || len(category) > 100 || !validPriority(priority) {
 		return ErrTicketInvalid
 	}
+	before := map[string]any{"title": t.Title, "description": t.Description, "priority": t.Priority, "category": t.Category, "tags": t.Tags}
 	t.Title, t.Description, t.Priority, t.Category = title, description, priority, category
 	t.Tags, err = normalizeTags(tags)
 	if err != nil {
@@ -292,6 +306,9 @@ func (s *TicketService) Update(ctx context.Context, actor models.User, id int64,
 	}
 	if err = s.repo.Update(ctx, t, s.now()); errors.Is(err, repositories.ErrNotFound) {
 		return ErrTicketNotFound
+	}
+	if err == nil && s.activity != nil {
+		err = s.activity.RecordInOrg(ctx, actor, &t.OrganizationID, "ticket.updated", map[string]any{"ticket_id": t.ID, "before": before, "after": map[string]any{"title": t.Title, "description": t.Description, "priority": t.Priority, "category": t.Category, "tags": t.Tags}})
 	}
 	return err
 }
@@ -306,8 +323,17 @@ func (s *TicketService) ChangeStatus(ctx context.Context, actor models.User, id 
 	if !validStatus(status) {
 		return ErrTicketInvalid
 	}
+	if t.Status == status {
+		return nil
+	}
 	if err = s.repo.SetStatus(ctx, t.ID, status, s.now()); errors.Is(err, repositories.ErrNotFound) {
 		return ErrTicketNotFound
+	}
+	if err == nil && s.activity != nil {
+		err = s.activity.RecordInOrg(ctx, actor, &t.OrganizationID, "ticket.status_changed", map[string]any{"ticket_id": t.ID, "from": t.Status, "to": status})
+		if err == nil {
+			s.activity.NotifyUser(ctx, t.CreatedBy, "ticket_status", "Estado del ticket actualizado", "El estado del ticket «"+t.Title+"» cambió de "+string(t.Status)+" a "+string(status)+".")
+		}
 	}
 	return err
 }
@@ -322,8 +348,17 @@ func (s *TicketService) Assign(ctx context.Context, actor models.User, id int64,
 	if agentID != nil && !s.repo.IsActiveAgent(ctx, *agentID, t.OrganizationID) {
 		return ErrTicketInvalid
 	}
+	if sameID(t.AssignedAgentID, agentID) {
+		return nil
+	}
 	if err = s.repo.Assign(ctx, t.ID, agentID, s.now()); errors.Is(err, repositories.ErrNotFound) {
 		return ErrTicketNotFound
+	}
+	if err == nil && s.activity != nil {
+		err = s.activity.RecordInOrg(ctx, actor, &t.OrganizationID, "ticket.assigned", map[string]any{"ticket_id": t.ID, "from_agent_id": t.AssignedAgentID, "to_agent_id": agentID})
+		if err == nil && agentID != nil {
+			s.activity.NotifyUser(ctx, *agentID, "ticket_assigned", "Ticket asignado", "Se te asignó el ticket «"+t.Title+"».")
+		}
 	}
 	return err
 }
@@ -335,10 +370,48 @@ func (s *TicketService) Delete(ctx context.Context, actor models.User, id int64)
 	if actor.Role != models.RoleGlobalAdmin && actor.Role != models.RoleOrgAdmin && !(actor.Role == models.RoleClient && actor.ID == t.CreatedBy) {
 		return ErrTicketForbidden
 	}
+	if s.activity != nil {
+		if err = s.activity.RecordInOrg(ctx, actor, &t.OrganizationID, "ticket.deleted", map[string]any{"ticket_id": t.ID, "title": t.Title, "status": t.Status}); err != nil {
+			return err
+		}
+	}
 	if err = s.repo.Delete(ctx, t.ID); errors.Is(err, repositories.ErrNotFound) {
 		return ErrTicketNotFound
 	}
 	return err
+}
+
+func sameID(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func (s *TicketService) RecordExport(ctx context.Context, actor models.User, format string, filters url.Values, count int) error {
+	if s.activity == nil {
+		return nil
+	}
+	orgID := actor.OrganizationID
+	if raw := filters.Get("organization_id"); raw != "" && actor.Role == models.RoleGlobalAdmin {
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			orgID = &id
+		}
+	}
+	keys := make([]string, 0, len(filters))
+	for key := range filters {
+		if key != "filename" && key != "format" && key != "page" && key != "per_page" {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	return s.activity.RecordInOrg(ctx, actor, orgID, "ticket.exported", map[string]any{"format": format, "ticket_count": count, "filter_fields": keys})
+}
+func (s *TicketService) RecordMonthlyExport(ctx context.Context, actor models.User, month string, count int) error {
+	if s.activity == nil {
+		return nil
+	}
+	return s.activity.Record(ctx, actor, "report.monthly_exported", map[string]any{"month": month, "row_count": count, "format": "csv"})
 }
 func (s *TicketService) Counts(ctx context.Context, actor models.User) (map[models.TicketStatus]int, error) {
 	if actor.Role == models.RoleGlobalAdmin {

@@ -138,6 +138,9 @@ func (r *Organizations) AcceptInvitation(ctx context.Context, tokenHash, name, p
 	if _, err = tx.ExecContext(ctx, `UPDATE invitations SET used=1 WHERE token_hash=?`, tokenHash); err != nil {
 		return models.User{}, err
 	}
+	if _, err = tx.ExecContext(ctx, `UPDATE notifications SET user_id=? WHERE user_id IS NULL AND lower(recipient_email)=lower(?)`, id, email); err != nil {
+		return models.User{}, err
+	}
 	if err = tx.Commit(); err != nil {
 		return models.User{}, err
 	}

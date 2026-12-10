@@ -91,3 +91,13 @@ func RenderExportPage(w http.ResponseWriter, status int, err string) {
 	w.WriteHeader(status)
 	_ = exportPage.Execute(w, ExportPage{Error: err})
 }
+
+var auditPage = template.Must(template.New("audit-page").Parse(`<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Auditoría · TicketFlow</title><style>body{font:16px system-ui;background:#f3f6fa;color:#17243a;margin:2rem}main{max-width:1100px;margin:auto;background:#fff;padding:2rem;border-radius:16px}table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;padding:.7rem;border-bottom:1px solid #ddd}pre{white-space:pre-wrap;word-break:break-word;margin:0}</style><main><h1>Registro de auditoría</h1><p>Eventos recientes de la organización.</p><table><thead><tr><th>Fecha</th><th>Usuario</th><th>Acción</th><th>Datos</th></tr></thead><tbody>{{range .Items}}<tr><td>{{.At.Format "2006-01-02 15:04:05 UTC"}}</td><td>{{.UserID}}</td><td>{{.Action}}</td><td><pre>{{printf "%v" .Data}}</pre></td></tr>{{else}}<tr><td colspan="4">No hay eventos registrados.</td></tr>{{end}}</tbody></table><p><a href="/app/tickets">Volver al panel</a></p></main></html>`))
+
+type AuditPage struct{ Items []models.AuditEntry }
+
+func RenderAudit(w http.ResponseWriter, status int, items []models.AuditEntry) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_ = auditPage.Execute(w, AuditPage{Items: items})
+}

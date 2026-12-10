@@ -26,6 +26,7 @@ var ErrReset = errors.New("invalid or expired recovery code")
 type Auth struct {
 	repo              *repositories.Auth
 	mail              mail.Sender
+	activity          *Activity
 	tokenTTL, codeTTL time.Duration
 	now               func() time.Time
 }
@@ -36,8 +37,12 @@ type LoginResult struct {
 	User      models.User `json:"user"`
 }
 
-func NewAuth(r *repositories.Auth, m mail.Sender, tokenTTL, codeTTL time.Duration) *Auth {
-	return &Auth{r, m, tokenTTL, codeTTL, time.Now}
+func NewAuth(r *repositories.Auth, m mail.Sender, tokenTTL, codeTTL time.Duration, activity ...*Activity) *Auth {
+	a := &Auth{repo: r, mail: m, tokenTTL: tokenTTL, codeTTL: codeTTL, now: time.Now}
+	if len(activity) > 0 {
+		a.activity = activity[0]
+	}
+	return a
 }
 func (a *Auth) Register(ctx context.Context, email, name, password string) (models.User, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
@@ -69,6 +74,12 @@ func (a *Auth) Login(ctx context.Context, email, password string) (LoginResult, 
 	exp := a.now().Add(a.tokenTTL)
 	if err = a.repo.CreateSession(ctx, models.Session{TokenHash: digest(token), UserID: u.ID, ExpiresAt: exp}); err != nil {
 		return LoginResult{}, err
+	}
+	if a.activity != nil {
+		if err = a.activity.Record(ctx, u, "auth.login", map[string]any{"email": u.Email}); err != nil {
+			_ = a.repo.DeleteSession(ctx, digest(token))
+			return LoginResult{}, err
+		}
 	}
 	return LoginResult{token, "Bearer", exp, u}, nil
 }
@@ -105,7 +116,15 @@ func (a *Auth) Logout(ctx context.Context, token string) error {
 	if token == "" {
 		return nil
 	}
-	return a.repo.DeleteSession(ctx, digest(token))
+	hash := digest(token)
+	if a.activity != nil {
+		if u, err := a.repo.SessionUser(ctx, hash, a.now()); err == nil {
+			if err = a.activity.Record(ctx, u, "auth.logout", map[string]any{}); err != nil {
+				return err
+			}
+		}
+	}
+	return a.repo.DeleteSession(ctx, hash)
 }
 func (a *Auth) RequestRecovery(ctx context.Context, email string) error {
 	email = strings.ToLower(strings.TrimSpace(email))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"ticketflow/internal/models"
@@ -30,16 +31,31 @@ type organizationService interface {
 	ChangeRole(context.Context, models.User, int64, int64, models.Role) error
 	SetUserActive(context.Context, models.User, int64, int64, bool) error
 }
+type ticketService interface {
+	Create(context.Context, models.User, int64, string, string, models.TicketPriority, string, []string) (models.Ticket, error)
+	Get(context.Context, models.User, int64) (models.Ticket, error)
+	List(context.Context, models.User, url.Values) (services.TicketList, error)
+	Update(context.Context, models.User, int64, string, string, models.TicketPriority, string, []string) error
+	ChangeStatus(context.Context, models.User, int64, models.TicketStatus) error
+	Assign(context.Context, models.User, int64, *int64) error
+	Delete(context.Context, models.User, int64) error
+	Counts(context.Context, models.User) (map[models.TicketStatus]int, error)
+}
 type Handler struct {
-	auth authService
-	orgs organizationService
+	auth    authService
+	orgs    organizationService
+	tickets ticketService
 }
 
 func New(a authService, orgs ...organizationService) http.Handler {
-	h := &Handler{auth: a}
+	var o organizationService
 	if len(orgs) > 0 {
-		h.orgs = orgs[0]
+		o = orgs[0]
 	}
+	return NewWithModules(a, o, nil)
+}
+func NewWithModules(a authService, orgs organizationService, tickets ticketService) http.Handler {
+	h := &Handler{auth: a, orgs: orgs, tickets: tickets}
 	m := http.NewServeMux()
 	m.HandleFunc("POST /api/v1/auth/register", h.register)
 	m.HandleFunc("POST /api/v1/auth/login", h.login)
@@ -49,6 +65,9 @@ func New(a authService, orgs ...organizationService) http.Handler {
 	m.HandleFunc("POST /api/v1/auth/reset", h.reset)
 	if h.orgs != nil {
 		h.registerOrganizationRoutes(m)
+	}
+	if h.tickets != nil {
+		h.registerTicketRoutes(m)
 	}
 	m.HandleFunc("GET /app/register", h.registerPage)
 	m.HandleFunc("POST /app/register", h.registerWeb)

@@ -144,7 +144,12 @@ func Init(db *sql.DB) error {
 	CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires_at TEXT NOT NULL);
 	CREATE TABLE password_resets(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,code_hash TEXT NOT NULL,expires_at TEXT NOT NULL,used INTEGER NOT NULL DEFAULT 0);
 	CREATE TABLE invitations(token_hash TEXT PRIMARY KEY,email TEXT NOT NULL,organization_id INTEGER NOT NULL REFERENCES organizations(id),role TEXT NOT NULL,expires_at TEXT NOT NULL,used INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL);
+	CREATE TABLE tickets(id INTEGER PRIMARY KEY,organization_id INTEGER NOT NULL REFERENCES organizations(id),title TEXT NOT NULL,description TEXT NOT NULL,priority TEXT NOT NULL,status TEXT NOT NULL,category TEXT NOT NULL,created_by INTEGER NOT NULL REFERENCES users(id),assigned_agent_id INTEGER REFERENCES users(id),created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+	CREATE TABLE ticket_tags(ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,tag TEXT NOT NULL,PRIMARY KEY(ticket_id,tag));
 	CREATE INDEX users_org_idx ON users(organization_id,active);
+	CREATE INDEX tickets_org_idx ON tickets(organization_id,created_at);
+	CREATE INDEX tickets_status_idx ON tickets(status);
+	CREATE INDEX ticket_tags_tag_idx ON ticket_tags(tag,ticket_id);
 	`)
 	return err
 }

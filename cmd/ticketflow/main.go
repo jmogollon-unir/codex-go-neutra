@@ -46,6 +46,7 @@ func main() {
 		}
 	}
 	orgs := services.NewOrganizationService(repositories.NewOrganizations(db), mailer, durationEnv("INVITATION_TTL", 72*time.Hour))
+	tickets := services.NewTicketService(repositories.NewTickets(db))
 	addr := os.Getenv("HTTP_ADDR")
 	if addr == "" {
 		port := os.Getenv("PORT")
@@ -55,5 +56,5 @@ func main() {
 		addr = ":" + port
 	}
 	log.Printf("TicketFlow escuchando en %s", addr)
-	log.Fatal(http.ListenAndServe(addr, handlers.New(auth, orgs)))
+	log.Fatal(http.ListenAndServe(addr, handlers.NewWithModules(auth, orgs, tickets)))
 }

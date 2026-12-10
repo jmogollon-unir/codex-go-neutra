@@ -1,6 +1,6 @@
-# TicketFlow · Módulos 1 y 2
+# TicketFlow · Módulos 1, 2 y 3
 
-Aplicación web de gestión de incidencias, desarrollada por módulos. Incluye autenticación y sesiones, organizaciones, invitaciones y administración de usuarios con control por roles.
+Aplicación web de gestión de incidencias, desarrollada por módulos. Incluye autenticación y sesiones, organizaciones y usuarios con control por roles, y gestión de tickets de soporte.
 
 ## Requisitos y dependencias
 
@@ -42,6 +42,22 @@ Los roles son `global_admin`, `org_admin`, `agent` y `client`. El registro públ
 - `POST /api/v1/organizations/{organizationID}/users/{userID}/deactivate` y `/reactivate`: cambiar el estado. Las cuentas desactivadas no pueden iniciar sesión y se revocan sus sesiones.
 
 La gestión web de usuarios está en `/app/users`; un administrador de organización entra directamente a su organización y el administrador global indica `?organization_id={id}`. La aceptación de invitaciones se sirve en `/app/accept-invitation`.
+
+## Tickets
+
+Los tickets pertenecen a una organización. Prioridades: `baja`, `media`, `alta`, `urgente`. Estados: `abierto`, `en_progreso`, `en_espera`, `resuelto`, `cerrado`.
+
+- `POST /api/v1/tickets`: crea un ticket con `title`, `description`, `priority`, `category`, `tags`; el administrador global indica además `organization_id`.
+- `GET /api/v1/tickets/{ticketID}` y `GET /api/v1/tickets`: consulta individual y listado.
+- `PUT` o `PATCH /api/v1/tickets/{ticketID}`: actualiza título, descripción, prioridad, categoría y etiquetas.
+- `PATCH /api/v1/tickets/{ticketID}/status` con `{ "status" }`: cambia estado.
+- `PATCH /api/v1/tickets/{ticketID}/assign` con `{ "agent_id" }`: asigna o desasigna el agente. Solo se aceptan agentes activos de la misma organización.
+- `DELETE /api/v1/tickets/{ticketID}`: elimina un ticket dentro del alcance permitido.
+- `GET /api/v1/tickets/counts/by-status`: devuelve el total por cada estado, limitado a los tickets visibles para el usuario.
+
+El listado acepta `q`, `status`, `priority`, `category`, `tag`, `agent_id`, `created_from` y `created_to` (fechas RFC3339 inclusivas), además de `sort`, `dir` (`asc` o `desc`), `page` y `per_page` (máximo 100). `sort` admite `id`, `organization_id`, `title`, `description`, `priority`, `status`, `category`, `created_at`, `updated_at`, `created_by`, `assigned_agent_id` y `tags`. Los clientes solo ven y gestionan sus tickets; los agentes y administradores de organización ven los tickets de su organización; el administrador global puede consultar todas las organizaciones o filtrar por `organization_id`.
+
+El panel web incluye el listado con búsqueda y filtros en `/app/tickets`, creación en `/app/tickets/new` y edición en `/app/tickets/{ticketID}/edit`.
 
 ## Pruebas
 
